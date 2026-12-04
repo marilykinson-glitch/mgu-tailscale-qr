@@ -1,0 +1,41 @@
+{
+  "id": "tailscale-qr-fix",
+  "kind": "tool",
+  "version": "1.0.0",
+  "title": "Tailscale QR Fix (Root & DNS)",
+  "description": "Sửa DNS dự phòng, khởi động lại dịch vụ iteriodev-tailscale, mở quyền socket 0666 và kích hoạt sẵn link QR đăng nhập Tailscale ngay khi cài (không cần khởi động lại đầu MGU).",
+  "optional": true,
+  "uninstallable": true,
+  "requires": {
+    "mgu-deploy": "0.7.5"
+  },
+  "mguHmi": [
+    "ID7",
+    "ID8"
+  ],
+  "files": [
+    {
+      "path": "activate.js",
+      "from": "activate.js",
+      "mode": "0755"
+    },
+    {
+      "path": "deactivate.js",
+      "from": "deactivate.js",
+      "mode": "0755"
+    },
+    {
+      "path": "LICENSE",
+      "from": "LICENSE",
+      "mode": "0644"
+    }
+  ],
+  "activate": [
+    "node",
+    "activate.js"
+  ],
+  "deactivate": [
+    "node",
+    "deactivate.js"
+  ]
+}

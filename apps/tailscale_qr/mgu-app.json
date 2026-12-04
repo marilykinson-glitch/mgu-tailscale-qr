@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "tailscale_qr",
+  "version": "1.0.0",
+  "title": "Tailscale QR",
+  "tree": "package",
+  "internet": true,
+  "mguHmi": [
+    "ID7",
+    "ID8"
+  ],
+  "modules": [
+    "src/app.js",
+    "src/tsapi.js",
+    "src/qr.js",
+    "src/qrcode.js"
+  ],
+  "sdk": [
+    "oap-sdk/src/core/OnlineApp.js",
+    "oap-sdk/src/logging/logging"
+  ]
+}

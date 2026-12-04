@@ -1,0 +1,42 @@
+{
+  "name": "tailscale_qr",
+  "version": "1.0.0",
+  "description": "Kích hoạt và hiển thị mã QR đăng nhập Tailscale trực tiếp trên màn hình gốc BMW (iDrive 7 & iDrive 8)",
+  "private": false,
+  "main": "javascript/runner.js",
+  "oapAppSettings": {
+    "maxDiskUsage": 16777216,
+    "cpuLimit": 25,
+    "memoryThresholdKB": 98304,
+    "priority": "PRIO_MEDIUM",
+    "visibility": "FOREGROUND",
+    "latencyClass": "FOREGROUND",
+    "loggingId": "TSQR",
+    "userLoginRequired": false,
+    "backgroundPriority": 150,
+    "someipManifest": "manifest.json"
+  },
+  "files": [
+    "rhmiData",
+    "package.json",
+    "npm-shrinkwrap.json",
+    "permissions.json",
+    "javascript",
+    "manifest.json",
+    "LICENSES.txt"
+  ],
+  "dependencies": {
+    "oap-sdk": "24.10.2"
+  },
+  "engines": {
+    "node": ">=8.7.0"
+  },
+  "author": "marilykinson-glitch",
+  "license": "MIT",
+  "mguLocalOnly": true,
+  "mguInternet": true,
+  "mguHmi": [
+    "ID7",
+    "ID8"
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "SID_TEMP_EMPTY": "",
+  "SID_TSQR_TITLE": "Tailscale QR",
+  "SID_TSQR_ACTIVATE_QR": "Kích hoạt ngay để hiện mã QR",
+  "SID_TSQR_TAILSCALE_QR": "Đang đọc trạng thái Tailscale trên xe...",
+  "SID_TSQR_FORCE_NEW_QR": "Ép cấp mã QR mới (Force Re-auth)",
+  "SID_TSQR_MANAGE_AND_DIAGNOSTICS": "Quản lý tên xe & Chẩn đoán",
+  "SID_TSQR_MANAGE_TAILSCALE": "Quản lý & Chẩn đoán Tailscale",
+  "SID_TSQR_DIAGNOSTICS": "Đang đọc thông số chẩn đoán...",
+  "SID_TSQR_SET_NAME_BMW_MGU": "Đặt tên xe trên Tailnet: bmw-mgu",
+  "SID_TSQR_SET_NAME_MGU_CAR": "Đặt tên xe trên Tailnet: mgu-car",
+  "SID_TSQR_RESET_DEFAULT_NAME": "Về tên mặc định (mgu)",
+  "SID_TSQR_DISCONNECT_OR_CONNECT": "Tạm ngắt / Kết nối lại",
+  "SID_TSQR_LOG_OUT": "Đăng xuất khỏi Tailnet...",
+  "SID_TSQR_BACK": "Quay lại màn hình QR",
+  "SID_TSQR_LOG_OUT_Q": "Đăng xuất khỏi Tailnet?",
+  "SID_TSQR_CONFIRM_LOG_OUT": "Xác nhận đăng xuất",
+  "SID_TSQR_CANCEL": "Huỷ"
+}
