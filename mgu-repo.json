@@ -7,7 +7,7 @@
       "path": "apps/tailscale_qr",
       "build": "unit",
       "title": "Tailscale QR",
-      "description": "Kích hoạt và hiển thị mã QR đăng nhập Tailscale trực tiếp trên màn hình gốc BMW (iDrive 7 & iDrive 8) không cần GPU renderer; tự gỡ kẹt trạng thái NoState/Starting/NeedsLogin qua LocalAPI + IPN Bus.",
+      "description": "Kích hoạt và hiển thị mã QR đăng nhập Tailscale trực tiếp trên màn hình gốc BMW (iDrive 7 & iDrive 8) không cần GPU renderer; tự gỡ kẹt NoState/Starting/NeedsLogin và phát hiện lệch đồng hồ gây lỗi chứng chỉ SSL.",
       "mguHmi": [
         "ID7",
         "ID8"
@@ -19,11 +19,11 @@
       "texts": {
         "vi": {
           "title": "Tailscale QR",
-          "description": "Kích hoạt và mở màn hình mã QR đăng nhập Tailscale trực tiếp trên màn hình xe (iDrive 7 & iDrive 8). Tự sửa lỗi Tailscale không hiện mã QR khi mở trên xe."
+          "description": "Kích hoạt và mở màn hình mã QR đăng nhập Tailscale trực tiếp trên màn hình xe (iDrive 7 & iDrive 8). Tự sửa lỗi Tailscale không hiện mã QR và cảnh báo khi đồng hồ xe bị sai ngày gây lỗi SSL."
         },
         "en": {
           "title": "Tailscale QR Activator",
-          "description": "Activates interactive Tailscale login and displays a native scannable QR code on iDrive 7 and iDrive 8 without requiring a GPU renderer."
+          "description": "Activates interactive Tailscale login and displays a native scannable QR code on iDrive 7 and iDrive 8 without requiring a GPU renderer, and detects clock-skew SSL errors."
         }
       }
     },
@@ -31,8 +31,8 @@
       "id": "tailscale-qr-fix",
       "kind": "tool",
       "path": "tools/tailscale-qr-fix",
-      "title": "Tailscale QR Fix (Root & DNS)",
-      "description": "Công cụ quyền root (tuỳ chọn, không cần khởi động lại màn): nạp DNS dự phòng cho Tailscale, khởi động lại iteriodev-tailscale, mở quyền socket và mồi sẵn link QR đăng nhập.",
+      "title": "Tailscale QR Fix (Root, Clock & DNS)",
+      "description": "Công cụ quyền root (tuỳ chọn, không cần khởi động lại màn): tự chỉnh đồng hồ MGU chuẩn UTC (sửa lỗi SSL lệch ngày), nạp DNS dự phòng, khởi động lại iteriodev-tailscale, mở quyền socket và mồi sẵn link QR đăng nhập.",
       "optional": true,
       "uninstallable": true,
       "mguHmi": [
@@ -44,12 +44,12 @@
       },
       "texts": {
         "vi": {
-          "title": "Tailscale QR Fix (Root & DNS)",
-          "description": "Công cụ tuỳ chọn chạy ngay khi bấm Cài đặt (không cần restart đầu MGU): sửa DNS resolv.conf, bật lại dịch vụ iteriodev-tailscale, mở socket 0666 và lấy sẵn mã QR."
+          "title": "Tailscale QR Fix (Root, Clock & DNS)",
+          "description": "Công cụ tuỳ chọn chạy ngay khi bấm Cài đặt (không cần restart đầu MGU): tự đồng bộ giờ hệ thống qua HTTP Date (sửa lỗi SSL), sửa DNS resolv.conf, bật lại iteriodev-tailscale, mở socket 0666 và lấy sẵn mã QR."
         },
         "en": {
-          "title": "Tailscale QR Fix (Root & DNS)",
-          "description": "Optional root helper that runs immediately on install (no reboot needed): repairs Tailscale DNS, restarts iteriodev-tailscale, opens the LocalAPI socket, and prefetches the login QR URL."
+          "title": "Tailscale QR Fix (Root, Clock & DNS)",
+          "description": "Optional root helper that runs immediately on install (no reboot needed): syncs head-unit clock over HTTP Date to fix x509 SSL errors, repairs Tailscale DNS, restarts iteriodev-tailscale, opens the LocalAPI socket, and prefetches the login QR URL."
         }
       }
     }

@@ -8,17 +8,19 @@
 2. **Mất sự kiện `BrowseToURL` và khóa 1 lần `loginAsked = true`**: Nếu lúc vừa mở màn hình mạng Wi-Fi/4G Uplink hoặc DNS chưa kịp thông trong vài giây đầu, app cũ đặt `loginAsked = true` rồi bỏ cuộc vĩnh viễn, đứng ở *No login code yet*.
 3. **Phụ thuộc GPU Renderer (`OP_IMAGE` protocol ≥ 3)**: App Tailscale cũ để trống RHMI gốc và chỉ vẽ qua GPU renderer; nếu renderer trên xe thiếu, lệch giao thức hoặc ẩn layer thì vùng QR trắng/xám đen hoàn toàn.
 4. **Thiếu DNS trong `/run/iteriodev-tailscale/resolv.conf` hoặc quyền socket `0600`**.
+5. **Đồng hồ Linux trên đầu MGU bị lệch ngày** (ví dụ lùi về quá khứ trước ngày `notBefore` của chứng chỉ SSL Let's Encrypt trên `controlplane.tailscale.com`): `tailscaled` bị từ chối kết nối HTTPS (`x509: certificate is not yet valid`), không lấy được link `AuthURL` để vẽ mã QR.
 
-## Giải pháp trong repo này
+## Giải pháp trong repo này (`v1.1.0`)
 
 Repo cung cấp 2 thành phần cài trực tiếp từ **MGU Store** (hỗ trợ cả **iDrive 7** 10.25" / 12.3" và **iDrive 8** 14.9"):
 
 1. **`tailscale_qr` — App "Tailscale QR"** (`apps/tailscale_qr`, `build: "unit"`):
    - Hiển thị **mã QR PNG độ tương phản cao ngay trên giao diện BMW RHMI gốc** (`ResourceBundle` Graphic) — **không phụ thuộc GPU renderer**, điều khiển mượt bằng cả cảm ứng lẫn núm xoay iDrive.
    - Mở luồng **`GET /localapi/v0/watch-ipn-bus?mask=0`** trước khi gọi **`POST /localapi/v0/start`** + **`PATCH /localapi/v0/prefs`** + **`POST /localapi/v0/login-interactive`** (giống hệt `tailscale up` chính hãng) và tự động thử lại thông minh đến khi nhận được mã QR.
+   - Tự phát hiện **sai đồng hồ hệ thống / lỗi chứng chỉ SSL** qua HTTP `Date:` (không cần TLS/DNS) và cảnh báo rõ ngay trên màn hình xe cùng hướng dẫn khắc phục.
    - Có sẵn nút **Ép cấp mã QR mới (Force Re-auth)**, đặt tên xe nhanh (`bmw-mgu`, `mgu-car`, `mgu`), tạm ngắt/kết nối lại và đăng xuất 2 bước.
-2. **`tailscale-qr-fix` — Công cụ tuỳ chọn "Tailscale QR Fix (Root & DNS)"** (`tools/tailscale-qr-fix`):
-   - Chạy quyền `root` ngay lúc bấm **Install** trong Store (**không cần khởi động lại đầu MGU**): tự nạp DNS từ `mgu-uplink` kèm DNS dự phòng `1.1.1.1` / `8.8.8.8`, khởi động lại `iteriodev-tailscale.service` nếu đang tắt, mở quyền `0666` cho `tailscaled.sock` và mồi sẵn link QR đăng nhập.
+2. **`tailscale-qr-fix` — Công cụ tuỳ chọn "Tailscale QR Fix (Root, Clock & DNS)"** (`tools/tailscale-qr-fix`):
+   - Chạy quyền `root` ngay lúc bấm **Install / Update** trong Store (**không cần khởi động lại đầu MGU**): tự nạp DNS từ `mgu-uplink` kèm DNS dự phòng `1.1.1.1` / `8.8.8.8`, **tự đồng bộ đồng hồ Linux của đầu MGU qua HTTP `Date:`** (chạy bằng UID được `mgu-uplink` cấp quyền mạng, không phụ thuộc TLS/DNS) nếu lệch > 60 giây, khởi động lại `iteriodev-tailscale.service`, mở quyền `0666` cho `tailscaled.sock` và mồi sẵn link QR đăng nhập.
 
 ## Cách cài trên xe qua MGU Store
 
@@ -30,7 +32,7 @@ Repo cung cấp 2 thành phần cài trực tiếp từ **MGU Store** (hỗ tr�
 3. Chọn nhánh **`tailscale-qr`** (hoặc `main`).
 4. Quay lại mục **Store**:
    - Cài ứng dụng **Tailscale QR** (`tailscale_qr`).
-   - *(Tuỳ chọn nếu dịch vụ Tailscale dưới nền bị kẹt DNS/socket)*: Cài thêm công cụ **Tailscale QR Fix (Root & DNS)** (`tailscale-qr-fix`).
+   - *(Khuyên dùng nếu dịch vụ Tailscale dưới nền bị kẹt DNS/socket hoặc sai đồng hồ xe)*: Cài thêm (hoặc Update) công cụ **Tailscale QR Fix (Root, Clock & DNS)** (`tailscale-qr-fix`).
 5. Mở **Tailscale QR** trong menu Apps của xe → mã QR đăng nhập sẽ tự động hiện lên để quét bằng điện thoại.
 
 ## Kiểm thử phát triển

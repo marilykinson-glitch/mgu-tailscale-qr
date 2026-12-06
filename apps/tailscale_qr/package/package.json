@@ -1,6 +1,6 @@
 {
   "name": "tailscale_qr",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Kích hoạt và hiển thị mã QR đăng nhập Tailscale trực tiếp trên màn hình gốc BMW (iDrive 7 & iDrive 8)",
   "private": false,
   "main": "javascript/runner.js",

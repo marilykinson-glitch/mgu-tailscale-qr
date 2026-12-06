@@ -338,7 +338,8 @@ async function testLocalApiAndApp() {
                 socket: sockApp,
                 uplinkStatus: uplinkFile,
                 resolvConf: resolvFile,
-                waitMs: 1200
+                waitMs: 1200,
+                disableClockCheck: true
             }
         });
         app.rhmiApplication = rhmi;
@@ -363,10 +364,160 @@ async function testLocalApiAndApp() {
         mockDaemon.server.close();
     }
 
+    // Scenario 4: Clock-skew & activate.js root clock-sync tests (out-of-process HTTP Date server so spawnSync never deadlocks)
+    const clockDateStr = 'Sun, 06 Dec 2026 10:00:00 GMT';
+    const srvProc = childProcess.spawn(process.execPath, ['-e',
+        'const http=require("http");' +
+        'const s=http.createServer((q,r)=>{r.writeHead(200,{Date:' + JSON.stringify(clockDateStr) + '});r.end();});' +
+        's.listen(0,"127.0.0.1",()=>console.log(s.address().port));'
+    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const clockPort = await new Promise((resolve, reject) => {
+        let out = '';
+        srvProc.stdout.on('data', (c) => {
+            out += c.toString('utf8');
+            const m = out.match(/(\d+)/);
+            if (m) resolve(Number(m[1]));
+        });
+        srvProc.on('error', reject);
+        srvProc.on('exit', (code) => {
+            if (!out) reject(new Error('clock server exited ' + code));
+        });
+    });
+    const clockEps = [{ host: '127.0.0.1', port: clockPort, path: '/' }];
+
+    const wrongNowMs = Date.UTC(2026, 9, 30, 10, 0, 0);
+    const okNowMs = Date.UTC(2026, 11, 6, 10, 0, 20);
+
+    const skewRes = await tsapi.checkClockSkew({ clockEndpoints: clockEps, nowMs: wrongNowMs });
+    assert(skewRes && skewRes.wrong === true, 'checkClockSkew flags skewed clock');
+    assert.strictEqual(skewRes.localDate, '2026-10-30', 'checkClockSkew localDate matches 2026-10-30');
+    assert.strictEqual(skewRes.serverDate, '2026-12-06', 'checkClockSkew serverDate matches 2026-12-06');
+
+    const okClockRes = await tsapi.checkClockSkew({ clockEndpoints: clockEps, nowMs: okNowMs });
+    assert(okClockRes && okClockRes.wrong === false, 'checkClockSkew accepts matching clock');
+
+    // App warning rendering when clock is skewed & tailscaled reports NeedsLogin/no URL
+    const sockSkew = path.join(tmp, 'app_skew.sock');
+    const mockSkewDaemon = await startMockTailscaled(sockSkew, {
+        initialState: 'NeedsLogin',
+        haveNodeKey: false,
+        requireStartFirst: true
+    });
+    // Override mock daemon to withhold AuthURL (simulating TLS cert failure)
+    mockSkewDaemon.server.removeAllListeners('request');
+    mockSkewDaemon.server.on('request', (req, res) => {
+        if (req.url === '/localapi/v0/status') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+                Version: '1.104.4',
+                BackendState: 'NeedsLogin',
+                AuthURL: '',
+                HaveNodeKey: false,
+                Health: ['controlplane: x509: certificate has expired or is not yet valid'],
+                Self: { HostName: 'mgu' }
+            }));
+            return;
+        }
+        if (req.url === '/localapi/v0/prefs') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ WantRunning: true, LoggedOut: true, Hostname: '' }));
+            return;
+        }
+        if (req.url.indexOf('/localapi/v0/watch-ipn-bus') === 0) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.write(JSON.stringify({ State: 1 }) + '\n');
+            return;
+        }
+        res.writeHead(204);
+        res.end();
+    });
+
+    const desc7 = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package', 'rhmiData', 'uiDescriptions', 'ID7', 'uiDescription.json'), 'utf8'));
+    const byNameSkew = {};
+    const valuesSkew = {};
+    Object.keys(desc7.containers).forEach((cid) => {
+        const cont = desc7.containers[cid];
+        const stObj = new EventEmitter();
+        stObj.name = cont.name;
+        stObj.updateResources = () => Promise.resolve();
+        byNameSkew[cont.name] = stObj;
+        Object.keys(cont.components).forEach((idStr) => {
+            const comp = cont.components[idStr];
+            const cObj = new EventEmitter();
+            cObj.getId = () => Number(idStr);
+            cObj.setValue = (row, cell, val, type) => {
+                valuesSkew[`${comp.name}.${row}.${cell}`] = { val, type };
+                return Promise.resolve();
+            };
+            cObj.setProperty = () => Promise.resolve();
+            byNameSkew[comp.name] = cObj;
+        });
+    });
+    const rhmiSkew = new EventEmitter();
+    rhmiSkew.getByName = (n) => byNameSkew[n] || null;
+    rhmiSkew.mapEntryState = () => Promise.resolve();
+    rhmiSkew.openEntryState = () => Promise.resolve();
+    rhmiSkew.flush = () => Promise.resolve();
+    rhmiSkew.getResourceBundle = () => ({ createResourceHandles: () => Promise.resolve(), destroyResourceHandles: () => Promise.resolve() });
+
+    const appSkew = new TailscaleQrApp({
+        qrBaseDir: tmp,
+        apiOpts: {
+            socket: sockSkew,
+            uplinkStatus: uplinkFile,
+            resolvConf: resolvFile,
+            waitMs: 500,
+            clockEndpoints: clockEps,
+            nowMs: wrongNowMs
+        }
+    });
+    appSkew.rhmiApplication = rhmiSkew;
+    await appSkew._onInitialized();
+    await new Promise((r) => setTimeout(r, 400));
+    const statusRendered = valuesSkew[`${C.statusText}.0.Text`];
+    assert(statusRendered && statusRendered.val.indexOf('ĐỒNG HỒ XE BỊ SAI') >= 0, 'App displays Vietnamese clock-skew warning');
+    assert(statusRendered.val.indexOf('2026-10-30') >= 0 && statusRendered.val.indexOf('2026-12-06') >= 0, 'App warning shows local & server dates');
+    appSkew._stopWatchers();
+    mockSkewDaemon.server.close();
+
+    // activate.js unit tests: formatUtcDate, discoverUplinkUids, syncClock
+    const activateMod = require(path.join(TOOL_DIR, 'activate.js'));
+    assert.strictEqual(activateMod.formatUtcDate(Date.UTC(2026, 11, 6, 5, 4, 3)), '2026-12-06 05:04:03', 'formatUtcDate formats UTC timestamp');
+    const uidsDir = path.join(tmp, 'uids.d');
+    fs.mkdirSync(uidsDir);
+    fs.writeFileSync(path.join(uidsDir, 'other-app'), '12500\n');
+    fs.writeFileSync(path.join(uidsDir, 'iteriodev-tailscale'), '3910\n');
+    fs.writeFileSync(path.join(uidsDir, 'mgu-updater'), '12705\n');
+    const discovered = activateMod.discoverUplinkUids(uidsDir);
+    assert.strictEqual(discovered[0], 12705, 'discoverUplinkUids prioritizes mgu-updater UID');
+    assert.strictEqual(discovered[1], 3910, 'discoverUplinkUids prioritizes iteriodev-tailscale UID next');
+
+    let appliedMs = null;
+    const syncResSkew = activateMod.syncClock({
+        uidsDir: uidsDir,
+        endpoints: clockEps,
+        nowMs: wrongNowMs,
+        applyClock: (ms) => { appliedMs = ms; return true; }
+    });
+    assert(syncResSkew.checked && syncResSkew.adjusted, 'syncClock adjusts skewed clock');
+    assert.strictEqual(appliedMs, Date.parse(clockDateStr), 'syncClock applies parsed HTTP Date');
+    assert.strictEqual(syncResSkew.beforeIso, '2026-10-30', 'syncClock reports beforeIso');
+    assert.strictEqual(syncResSkew.afterIso, '2026-12-06', 'syncClock reports afterIso');
+
+    let skippedCalled = false;
+    const syncResOk = activateMod.syncClock({
+        uidsDir: uidsDir,
+        endpoints: clockEps,
+        nowMs: okNowMs,
+        applyClock: () => { skippedCalled = true; return true; }
+    });
+    assert(syncResOk.checked && !syncResOk.adjusted && !skippedCalled, 'syncClock skips adjustment when clock is within 60s');
+
+    srvProc.kill();
     m1.server.close();
     m2.server.close();
     fs.rmSync(tmp, { recursive: true, force: true });
-    console.log('✓ Mock tailscaled + ID7 & ID8 TailscaleQrApp end-to-end tests passed');
+    console.log('✓ Mock tailscaled + ID7 & ID8 TailscaleQrApp + clock-skew & activate.js tests passed');
 }
 
 function testMguStorePackaging() {
@@ -383,8 +534,8 @@ function testMguStorePackaging() {
     // Pack the optional root tool using mgu-store's official `deploy/hu artifact`
     const res = childProcess.spawnSync(process.execPath, [huBin, 'artifact', TOOL_DIR, '--out', tmpOut], { encoding: 'utf8' });
     assert.strictEqual(res.status, 0, `deploy/hu artifact failed: ${res.stderr || res.stdout}`);
-    const toolTgz = path.join(tmpOut, 'tailscale-qr-fix@1.0.0.tgz');
-    assert(fs.existsSync(toolTgz), 'tailscale-qr-fix@1.0.0.tgz built cleanly');
+    const toolTgz = path.join(tmpOut, 'tailscale-qr-fix@1.1.0.tgz');
+    assert(fs.existsSync(toolTgz), 'tailscale-qr-fix@1.1.0.tgz built cleanly');
 
     // Verify oap_link.js validates mgu-app.json and links cleanly against a synthetic browserify donor
     const linkMod = require(oapLink);
@@ -398,13 +549,13 @@ function testMguStorePackaging() {
         '},{},[3]);\n';
     fs.writeFileSync(donorPath, donorBundle);
 
-    const srcTgz = path.join(tmpOut, 'tailscale_qr-source@1.0.0.tgz');
+    const srcTgz = path.join(tmpOut, 'tailscale_qr-source@1.1.0.tgz');
     const packedFiles = linkMod.packSource(APP_DIR, srcTgz);
     assert(packedFiles.length >= 10 && fs.existsSync(srcTgz), 'packSource packed mgu-app.json source bundle');
 
-    const appOutTgz = path.join(tmpOut, 'tailscale_qr@1.0.0.tgz');
+    const appOutTgz = path.join(tmpOut, 'tailscale_qr@1.1.0.tgz');
     linkMod.build(APP_DIR, appOutTgz, { donors: [donorPath] });
-    assert(fs.existsSync(appOutTgz) && fs.statSync(appOutTgz).size > 2000, 'tailscale_qr@1.0.0.tgz linked & packed cleanly via oap_link.js');
+    assert(fs.existsSync(appOutTgz) && fs.statSync(appOutTgz).size > 2000, 'tailscale_qr@1.1.0.tgz linked & packed cleanly via oap_link.js');
 
     fs.rmSync(tmpOut, { recursive: true, force: true });
     console.log('✓ Official MGU Store oap_link.js & deploy/hu artifact packaging verified');

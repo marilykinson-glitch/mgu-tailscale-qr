@@ -26,6 +26,12 @@ const UPLINK_STATUS = '/run/mgu-uplink/status.json';
 const UPLINK_LEASE = '/run/mgu-uplink/lease.json';
 const TS_RESOLV = '/run/iteriodev-tailscale/resolv.conf';
 const CACHED_QR_FILE = '/run/iteriodev-tailscale/qr-url.txt';
+const DEFAULT_CLOCK_ENDPOINTS = [
+    { host: '1.1.1.1', port: 80, path: '/' },
+    { host: '1.0.0.1', port: 80, path: '/' }
+];
+const MIN_VALID_EPOCH_MS = Date.UTC(2025, 0, 1);
+const MAX_VALID_EPOCH_MS = Date.UTC(2040, 0, 1);
 
 function isValidAuthUrl(u) {
     return typeof u === 'string' && /^https:\/\/[^\s]+$/i.test(u.trim());
@@ -325,6 +331,63 @@ function readEnvironment(opts) {
     };
 }
 
+function checkClockSkew(opts) {
+    const o = opts || {};
+    const eps = (Array.isArray(o.clockEndpoints) && o.clockEndpoints.length)
+        ? o.clockEndpoints
+        : DEFAULT_CLOCK_ENDPOINTS;
+    const timeoutMs = (typeof o.clockTimeoutMs === 'number' && o.clockTimeoutMs > 0)
+        ? o.clockTimeoutMs
+        : 2500;
+    const nowMs = (o.nowMs !== undefined) ? o.nowMs : Date.now();
+
+    function tryIndex(idx) {
+        if (idx >= eps.length) return Promise.resolve(null);
+        const ep = eps[idx];
+        return new Promise(function (resolve) {
+            let settled = false;
+            const done = function (val) {
+                if (settled) return;
+                settled = true;
+                resolve(val);
+            };
+            const req = http.request({
+                host: ep.host,
+                port: ep.port || 80,
+                path: ep.path || '/',
+                method: 'HEAD'
+            }, function (res) {
+                const raw = res.headers && res.headers.date;
+                res.resume();
+                const ms = raw ? Date.parse(raw) : NaN;
+                if (!Number.isNaN(ms) && ms >= MIN_VALID_EPOCH_MS && ms <= MAX_VALID_EPOCH_MS) {
+                    const skewSec = Math.round((ms - nowMs) / 1000);
+                    return done({
+                        localDate: new Date(nowMs).toISOString().slice(0, 10),
+                        serverDate: new Date(ms).toISOString().slice(0, 10),
+                        skewSec: skewSec,
+                        wrong: Math.abs(skewSec) > 300
+                    });
+                }
+                return done(null);
+            });
+            req.setTimeout(timeoutMs, function () {
+                try { req.abort(); } catch (e) { /* ignore */ }
+                done(null);
+            });
+            req.on('error', function () {
+                done(null);
+            });
+            req.end();
+        }).then(function (res) {
+            if (res) return res;
+            return tryIndex(idx + 1);
+        });
+    }
+
+    return tryIndex(0);
+}
+
 module.exports = {
     DEFAULT_SOCKETS: DEFAULT_SOCKETS,
     pickSocket: pickSocket,
@@ -347,5 +410,6 @@ module.exports = {
     setHostname: function (name, o) {
         return call('PATCH', 'prefs', { HostnameSet: true, Hostname: name || '' }, o);
     },
-    readEnvironment: readEnvironment
+    readEnvironment: readEnvironment,
+    checkClockSkew: checkClockSkew
 };

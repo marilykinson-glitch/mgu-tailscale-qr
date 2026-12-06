@@ -1,9 +1,9 @@
 {
   "id": "tailscale-qr-fix",
   "kind": "tool",
-  "version": "1.0.0",
-  "title": "Tailscale QR Fix (Root & DNS)",
-  "description": "Sửa DNS dự phòng, khởi động lại dịch vụ iteriodev-tailscale, mở quyền socket 0666 và kích hoạt sẵn link QR đăng nhập Tailscale ngay khi cài (không cần khởi động lại đầu MGU).",
+  "version": "1.1.0",
+  "title": "Tailscale QR Fix (Root, Clock & DNS)",
+  "description": "Tự đồng bộ đồng hồ hệ thống (sửa lỗi SSL lệch ngày trên đầu MGU), nạp DNS dự phòng, khởi động lại iteriodev-tailscale, mở quyền socket 0666 và kích hoạt sẵn link QR đăng nhập Tailscale ngay khi cài.",
   "optional": true,
   "uninstallable": true,
   "requires": {

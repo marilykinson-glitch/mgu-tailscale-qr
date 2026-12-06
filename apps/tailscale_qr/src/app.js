@@ -126,6 +126,8 @@ class TailscaleQrApp extends OnlineApp {
         this._noteAt = 0;
         this._lastAutoTryAt = 0;
         this._manualLoggedOut = false;
+        this._clock = null;
+        this._lastClockCheckAt = 0;
 
         this._qr = { key: null, file: null, chain: Promise.resolve() };
 
@@ -421,6 +423,28 @@ class TailscaleQrApp extends OnlineApp {
         return '';
     }
 
+    _hasCertError() {
+        const health = this._ts && Array.isArray(this._ts.Health) ? this._ts.Health : [];
+        return health.some((h) => /x509|certificate|not yet valid|expired|clock/i.test(String(h)));
+    }
+
+    _maybeCheckClock(k) {
+        if (k === 'connected') return Promise.resolve();
+        const opts = this._apiOpts || {};
+        if (opts.disableClockCheck && !opts.clockEndpoints) return Promise.resolve();
+        const now = Date.now();
+        if (now - this._lastClockCheckAt < 30000) return Promise.resolve();
+        this._lastClockCheckAt = now;
+        return tsapi.checkClockSkew(opts)
+            .then((res) => {
+                if (res) {
+                    this._clock = res;
+                    this._render();
+                }
+            })
+            .catch(() => {});
+    }
+
     _refreshState(immediateActivate) {
         this._env = tsapi.readEnvironment(this._apiOpts);
         if (!this._bus && this._visible && this._env.socketExists) {
@@ -452,6 +476,7 @@ class TailscaleQrApp extends OnlineApp {
                 this._render();
 
                 const k = this._kind();
+                const clockCheck = this._visible ? this._maybeCheckClock(k) : Promise.resolve();
                 const now = Date.now();
                 const shouldAutoActivate =
                     this._visible &&
@@ -464,9 +489,9 @@ class TailscaleQrApp extends OnlineApp {
 
                 if (shouldAutoActivate) {
                     this._lastAutoTryAt = now;
-                    return this._triggerActivate(false);
+                    return Promise.all([clockCheck, this._triggerActivate(false)]);
                 }
-                return null;
+                return clockCheck;
             });
     }
 
@@ -705,6 +730,18 @@ class TailscaleQrApp extends OnlineApp {
                 recentNote || (netTag + ' | ' + dnsTag)
             ].join('\n');
         }
+        const clockWrong = !!(this._clock && this._clock.wrong);
+        const certError = this._hasCertError();
+        if ((clockWrong || certError) && (k === 'needslogin' || k === 'starting' || k === 'down')) {
+            const headline = clockWrong
+                ? ('ĐỒNG HỒ XE BỊ SAI (Xe: ' + this._clock.localDate + ' | Chuẩn: ' + this._clock.serverDate + ') — Tailscale bị lỗi chứng chỉ SSL!')
+                : 'LỖI CHỨNG CHỈ SSL (có thể đồng hồ xe bị sai ngày)!';
+            return [
+                headline,
+                'Cách sửa: Vào MGU Store cài/cập nhật "Tailscale QR Fix" (tự chỉnh giờ) hoặc chỉnh Ngày/Giờ trong Cài đặt xe.',
+                recentNote || (netTag + ' | ' + dnsTag)
+            ].join('\n');
+        }
         if (k === 'down') {
             return [
                 'DỊCH VỤ TAILSCALE CHƯA CHẠY HOẶC BỊ CHẶN SOCKET',
@@ -729,10 +766,15 @@ class TailscaleQrApp extends OnlineApp {
         const health = (this._ts && Array.isArray(this._ts.Health) && this._ts.Health.length)
             ? this._ts.Health.join('; ').slice(0, 140)
             : 'Tốt';
+        const clockDiag = this._clock
+            ? (this._clock.wrong
+                ? ('SAI (' + this._clock.localDate + ' -> ' + this._clock.serverDate + ')')
+                : ('Chuẩn (' + this._clock.localDate + ')'))
+            : 'Chưa kiểm tra';
         return [
             'Tailscale: ' + ver + ' | Backend: ' + st + ' (' + k + ') | NodeKey: ' + keyOk,
             'Socket: ' + (env.socketPath || '--') + ' (' + (env.socketExists ? env.socketMode : 'missing') + ')',
-            'Uplink: ' + (env.uplinkState || 'missing') + ' | DNS: ' + ((env.dnsServers && env.dnsServers.join(',')) || 'trống'),
+            'Uplink: ' + (env.uplinkState || 'missing') + ' | DNS: ' + ((env.dnsServers && env.dnsServers.join(',')) || 'trống') + ' | Clock: ' + clockDiag,
             'Health: ' + (this._tsErr || health)
         ].join('\n');
     }
