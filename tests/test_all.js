@@ -545,15 +545,27 @@ async function testLocalApiAndApp() {
 
     let gpsSkipped = false;
     const notFixed = gpsMod.guardLinuxClockOnce(revertState, {
-        hrNow: [107, 0],
-        nowMs: anchorUtcMs + 6000, // 1s diff (< 3s threshold)
+        hrNow: [105, 0],
+        nowMs: anchorUtcMs + 4000, // 1s diff (< 2s threshold)
         applyClock: () => { gpsSkipped = true; return true; }
     });
-    assert.strictEqual(notFixed, false, 'guardLinuxClockOnce skips when within 3s');
-    assert.strictEqual(gpsSkipped, false, 'guardLinuxClockOnce does not call applyClock within 3s');
+    assert.strictEqual(notFixed, false, 'guardLinuxClockOnce skips when within 2s');
+    assert.strictEqual(gpsSkipped, false, 'guardLinuxClockOnce does not call applyClock within 2s');
 
-    const gpsHttpMs = gpsMod.fetchHttpDateWithUid(null, clockEps, 2000);
-    assert.strictEqual(gpsHttpMs, Date.parse(clockDateStr), 'gps-timesync fetchHttpDateWithUid parses HTTP Date');
+    const badGpsMs = Date.UTC(2026, 10, 3, 4, 0, 0);
+    const vSkew = gpsMod.validateGpsAgainstHttp(badGpsMs, anchorUtcMs, null);
+    assert.strictEqual(vSkew.ok, false, 'validateGpsAgainstHttp rejects 2026-11-03 GPS against 2026-12-10 HTTP');
+    assert.strictEqual(vSkew.reason, 'gps_skewed_vs_http', 'validateGpsAgainstHttp reports gps_skewed_vs_http');
+
+    const vOffline = gpsMod.validateGpsAgainstHttp(badGpsMs, null, anchorUtcMs);
+    assert.strictEqual(vOffline.ok, false, 'validateGpsAgainstHttp rejects 2026-11-03 GPS offline against persisted HTTP');
+    assert.strictEqual(vOffline.reason, 'gps_older_than_persisted_http', 'validateGpsAgainstHttp reports gps_older_than_persisted_http');
+
+    const vGood = gpsMod.validateGpsAgainstHttp(anchorUtcMs + 5000, anchorUtcMs, anchorUtcMs);
+    assert.strictEqual(vGood.ok, true, 'validateGpsAgainstHttp accepts GPS within 10 minutes of HTTP');
+
+    const gpsHttpMs = await gpsMod.fetchHttpDateWithUidAsync(null, clockEps, 2000);
+    assert.strictEqual(gpsHttpMs, Date.parse(clockDateStr), 'gps-timesync fetchHttpDateWithUidAsync parses HTTP Date');
 
     srvProc.kill();
     m1.server.close();
@@ -587,8 +599,8 @@ function testMguStorePackaging() {
 
     const resGps = childProcess.spawnSync(process.execPath, [huBin, 'artifact', GPS_TOOL_DIR, '--out', tmpOut], { encoding: 'utf8' });
     assert.strictEqual(resGps.status, 0, `deploy/hu artifact failed for gps-timesync: ${resGps.stderr || resGps.stdout}`);
-    const gpsTgz = path.join(tmpOut, 'gps-timesync@1.1.0.tgz');
-    assert(fs.existsSync(gpsTgz), 'gps-timesync@1.1.0.tgz built cleanly');
+    const gpsTgz = path.join(tmpOut, 'gps-timesync@1.2.0.tgz');
+    assert(fs.existsSync(gpsTgz), 'gps-timesync@1.2.0.tgz built cleanly');
 
     // Verify oap_link.js validates mgu-app.json and links cleanly against a synthetic browserify donor
     const linkMod = require(oapLink);
@@ -602,13 +614,13 @@ function testMguStorePackaging() {
         '},{},[3]);\n';
     fs.writeFileSync(donorPath, donorBundle);
 
-    const srcTgz = path.join(tmpOut, 'tailscale_qr-source@1.1.1.tgz');
+    const srcTgz = path.join(tmpOut, 'tailscale_qr-source@1.1.2.tgz');
     const packedFiles = linkMod.packSource(APP_DIR, srcTgz);
     assert(packedFiles.length >= 10 && fs.existsSync(srcTgz), 'packSource packed mgu-app.json source bundle');
 
-    const appOutTgz = path.join(tmpOut, 'tailscale_qr@1.1.1.tgz');
+    const appOutTgz = path.join(tmpOut, 'tailscale_qr@1.1.2.tgz');
     linkMod.build(APP_DIR, appOutTgz, { donors: [donorPath] });
-    assert(fs.existsSync(appOutTgz) && fs.statSync(appOutTgz).size > 2000, 'tailscale_qr@1.1.1.tgz linked & packed cleanly via oap_link.js');
+    assert(fs.existsSync(appOutTgz) && fs.statSync(appOutTgz).size > 2000, 'tailscale_qr@1.1.2.tgz linked & packed cleanly via oap_link.js');
 
     fs.rmSync(tmpOut, { recursive: true, force: true });
     console.log('✓ Official MGU Store oap_link.js & deploy/hu artifact packaging verified (tailscale_qr + tailscale-qr-fix + gps-timesync)');

@@ -736,9 +736,12 @@ class TailscaleQrApp extends OnlineApp {
             const headline = clockWrong
                 ? ('ĐỒNG HỒ XE BỊ SAI (Xe: ' + this._clock.localDate + ' | Chuẩn: ' + this._clock.serverDate + ') — Tailscale bị lỗi chứng chỉ SSL!')
                 : 'LỖI CHỨNG CHỈ SSL (có thể đồng hồ xe bị sai ngày)!';
+            const gpsHint = env.gpsSync
+                ? ('GPS-Sync đang chạy (' + (env.gpsSync.source || 'init') + ', fix=' + (env.gpsSync.linuxFixCount || 0) + ') — bấm "Ép cấp mã QR mới" để thử lại.')
+                : 'Cách sửa: Cài "gps-timesync" trong MGU Store rồi giữ nút Volume 30s (reboot MGU 1 lần) để dịch vụ chạy nền.';
             return [
                 headline,
-                'Cách sửa: Vào MGU Store cài "Đồng bộ giờ GPS tự động (gps-timesync)" (chạy nền chống giật lùi giờ) hoặc cài/cập nhật "Tailscale QR Fix".',
+                gpsHint,
                 recentNote || (netTag + ' | ' + dnsTag)
             ].join('\n');
         }
@@ -771,10 +774,14 @@ class TailscaleQrApp extends OnlineApp {
                 ? ('SAI (' + this._clock.localDate + ' -> ' + this._clock.serverDate + ')')
                 : ('Chuẩn (' + this._clock.localDate + ')'))
             : 'Chưa kiểm tra';
+        const gpsDiag = env.gpsSync
+            ? ((env.gpsSync.source || 'init') + '/fix=' + (env.gpsSync.linuxFixCount || 0) +
+                (env.gpsSync.gpsSkewedDate ? ('/gpsBad=' + env.gpsSync.gpsSkewedDate) : ''))
+            : 'chưa chạy (cần reboot 1 lần)';
         return [
             'Tailscale: ' + ver + ' | Backend: ' + st + ' (' + k + ') | NodeKey: ' + keyOk,
             'Socket: ' + (env.socketPath || '--') + ' (' + (env.socketExists ? env.socketMode : 'missing') + ')',
-            'Uplink: ' + (env.uplinkState || 'missing') + ' | DNS: ' + ((env.dnsServers && env.dnsServers.join(',')) || 'trống') + ' | Clock: ' + clockDiag,
+            'Uplink: ' + (env.uplinkState || 'missing') + ' | DNS: ' + ((env.dnsServers && env.dnsServers.join(',')) || 'trống') + ' | Clock: ' + clockDiag + ' | GPS-Sync: ' + gpsDiag,
             'Health: ' + (this._tsErr || health)
         ].join('\n');
     }

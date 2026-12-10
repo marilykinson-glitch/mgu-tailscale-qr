@@ -5,12 +5,14 @@ const http = require('http');
 const path = require('path');
 const cp = require('child_process');
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const CATALOG = '/etc/oap/someip/someip-interfaces.json';
 const APPMGMT = '/usr/lib/oap-mainapp/src/AppManagement/AppManagement.js';
 const SOMEIP_MOD = '/usr/lib/someip.node';
 const RUN_DIR = '/run/gps-timesync';
-const LOG_FILE = '/var/opt/gps-timesync/sync.log';
+const DATA_DIR = '/var/opt/gps-timesync';
+const LOG_FILE = path.join(DATA_DIR, 'sync.log');
+const LAST_GOOD_FILE = path.join(DATA_DIR, 'last-good-utc.json');
 const STATUS_FILE = path.join(RUN_DIR, 'status.json');
 const UPLINK_UIDS_DIR = '/var/opt/mgu-uplink/uids.d';
 const TS_SOCK = '/run/iteriodev-tailscale/tailscaled.sock';
@@ -22,13 +24,15 @@ const DEFAULT_CLOCK_ENDPOINTS = [
 const MIN_VALID_EPOCH_MS = Date.UTC(2025, 0, 1);
 const MAX_VALID_EPOCH_MS = Date.UTC(2040, 0, 1);
 const MAX_LOG = 128 * 1024;
-const WATCHDOG_INTERVAL_MS = 2000;
+const WATCHDOG_INTERVAL_MS = 1000;
 const CHECK_INTERVAL_MS = 30000;
 const GPS_ANCHOR_GRACE_MS = 10 * 60 * 1000;
-const HTTP_RETRY_NO_ANCHOR_MS = 30000;
+const HTTP_RETRY_NO_ANCHOR_MS = 20000;
 const HTTP_REFRESH_MS = 5 * 60 * 1000;
+const LAST_GOOD_SAVE_INTERVAL_MS = 10 * 60 * 1000;
 const SOMEIP_RETRY_MS = 60000;
 const TS_KICK_COOLDOWN_MS = 180000;
+const KOMBI_SYNC_COOLDOWN_MS = 30000;
 
 function mkdirpNode8(dir) {
   if (fs.existsSync(dir)) return;
@@ -63,6 +67,30 @@ function writeStatus(st) {
     mkdirpNode8(RUN_DIR);
     fs.writeFileSync(STATUS_FILE + '.tmp', JSON.stringify(st, null, 2) + '\n');
     fs.renameSync(STATUS_FILE + '.tmp', STATUS_FILE);
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+function loadLastGoodHttpUtc(filePath) {
+  try {
+    const raw = fs.readFileSync(filePath || LAST_GOOD_FILE, 'utf8');
+    const obj = JSON.parse(raw);
+    if (obj && typeof obj.utcMs === 'number' && obj.utcMs >= MIN_VALID_EPOCH_MS && obj.utcMs <= MAX_VALID_EPOCH_MS) {
+      return obj.utcMs;
+    }
+  } catch (e) {
+    /* ignore */
+  }
+  return null;
+}
+
+function saveLastGoodHttpUtc(utcMs, filePath) {
+  const target = filePath || LAST_GOOD_FILE;
+  try {
+    mkdirpNode8(path.dirname(target));
+    fs.writeFileSync(target + '.tmp', JSON.stringify({ utcMs: utcMs, iso: new Date(utcMs).toISOString() }) + '\n');
+    fs.renameSync(target + '.tmp', target);
   } catch (e) {
     /* ignore */
   }
@@ -152,7 +180,7 @@ function discoverUplinkUids(uidsDir) {
   return out.slice(0, 4);
 }
 
-function fetchHttpDateWithUid(uid, endpoints, timeoutMs) {
+function fetchHttpDateWithUidAsync(uid, endpoints, timeoutMs) {
   const eps = (Array.isArray(endpoints) && endpoints.length) ? endpoints : DEFAULT_CLOCK_ENDPOINTS;
   const perTimeout = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 2000;
   const script = [
@@ -181,33 +209,60 @@ function fetchHttpDateWithUid(uid, endpoints, timeoutMs) {
   ].join('');
 
   const spawnOpts = {
-    encoding: 'utf8',
-    timeout: (perTimeout * eps.length) + 1500
+    stdio: ['ignore', 'pipe', 'ignore']
   };
   if (uid !== null && uid !== undefined && typeof process.getuid === 'function' && process.getuid() === 0) {
     spawnOpts.uid = uid;
     spawnOpts.gid = uid;
   }
 
-  try {
-    const res = cp.spawnSync(process.execPath, ['-e', script], spawnOpts);
-    if (res && res.status === 0 && res.stdout) {
-      const ms = Number(String(res.stdout).trim());
-      if (!Number.isNaN(ms) && ms >= MIN_VALID_EPOCH_MS && ms <= MAX_VALID_EPOCH_MS) {
-        return ms;
-      }
+  return new Promise(function (resolve) {
+    let settled = false;
+    let out = '';
+    let child = null;
+    let timer = null;
+    const finish = function (val) {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(val);
+    };
+
+    try {
+      child = cp.spawn(process.execPath, ['-e', script], spawnOpts);
+    } catch (e) {
+      return finish(null);
     }
-  } catch (e) {
-    /* ignore */
-  }
-  return null;
+
+    timer = setTimeout(function () {
+      try { if (child) child.kill(); } catch (e) { /* ignore */ }
+      finish(null);
+    }, (perTimeout * eps.length) + 1500);
+
+    if (child.stdout) {
+      child.stdout.on('data', function (chunk) {
+        out += chunk.toString('utf8');
+      });
+    }
+    child.on('error', function () { finish(null); });
+    child.on('exit', function (code) {
+      if (code === 0 && out) {
+        const ms = Number(out.trim());
+        if (!Number.isNaN(ms) && ms >= MIN_VALID_EPOCH_MS && ms <= MAX_VALID_EPOCH_MS) {
+          return finish(ms);
+        }
+      }
+      return finish(null);
+    });
+    return undefined;
+  });
 }
 
-function fetchHttpUtc(opts) {
+async function fetchHttpUtcAsync(opts) {
   const o = opts || {};
   const uids = discoverUplinkUids(o.uidsDir);
   for (let i = 0; i < uids.length; i++) {
-    const ms = fetchHttpDateWithUid(uids[i], o.endpoints, o.timeoutMs);
+    const ms = await fetchHttpDateWithUidAsync(uids[i], o.endpoints, o.timeoutMs);
     if (ms !== null) return ms;
   }
   return null;
@@ -231,12 +286,25 @@ function computeAnchoredUtcMs(anchor, hrNow) {
   return anchor.utcMs + Math.max(0, elapsedMs);
 }
 
+function validateGpsAgainstHttp(gpsMs, httpExpectedMs, lastGoodHttpUtcMs) {
+  if (httpExpectedMs !== null && httpExpectedMs !== undefined && Math.abs(gpsMs - httpExpectedMs) > 10 * 60 * 1000) {
+    return { ok: false, reason: 'gps_skewed_vs_http' };
+  }
+  if (lastGoodHttpUtcMs !== null && lastGoodHttpUtcMs !== undefined && gpsMs < lastGoodHttpUtcMs - 86400 * 1000) {
+    return { ok: false, reason: 'gps_older_than_persisted_http' };
+  }
+  return { ok: true };
+}
+
 function setAnchor(state, utcMs, source) {
   const hr = process.hrtime();
   if (source !== 'gps' && state.anchor && state.anchor.source === 'gps') {
     const gpsAgeMs = computeAnchoredUtcMs({ utcMs: 0, hr: state.anchor.hr }, hr);
     if (gpsAgeMs !== null && gpsAgeMs < GPS_ANCHOR_GRACE_MS) {
-      return false;
+      const existingExpected = computeAnchoredUtcMs(state.anchor, hr);
+      if (existingExpected !== null && Math.abs(existingExpected - utcMs) <= 10 * 60 * 1000) {
+        return false;
+      }
     }
   }
   state.anchor = { utcMs: utcMs, hr: hr, source: source || 'http' };
@@ -320,7 +388,7 @@ function guardLinuxClockOnce(state, opts) {
 
   const nowMs = (o.nowMs !== undefined) ? o.nowMs : Date.now();
   const diffMs = expectedUtcMs - nowMs;
-  if (Math.abs(diffMs) < 3000) return false;
+  if (Math.abs(diffMs) < 2000) return false;
 
   const applyFn = (typeof o.applyClock === 'function') ? o.applyClock : applyLinuxClock;
   const ok = !!applyFn(expectedUtcMs);
@@ -397,10 +465,15 @@ async function start() {
   mkdirpNode8(RUN_DIR);
   const state = {
     anchor: null,
+    httpRef: null,
+    lastGoodHttpUtcMs: loadLastGoodHttpUtc(),
+    lastSavedHttpHr: null,
+    gpsSkewedDate: null,
     linuxFixCount: 0,
     lastHttpAttemptHr: null,
     lastTsKickHr: null,
-    lastSomeipAttemptHr: null
+    lastSomeipAttemptHr: null,
+    lastSyncHr: null
   };
 
   let kombi = null;
@@ -409,6 +482,50 @@ async function start() {
   let syncCount = 0;
   let lastSyncAtMs = 0;
   let busy = false;
+
+  async function maybeRefreshHttpRef() {
+    const monoNow = process.hrtime();
+    const minWait = state.httpRef ? HTTP_REFRESH_MS : HTTP_RETRY_NO_ANCHOR_MS;
+    if (state.lastHttpAttemptHr) {
+      const sinceAttempt = computeAnchoredUtcMs({ utcMs: 0, hr: state.lastHttpAttemptHr }, monoNow);
+      if (sinceAttempt !== null && sinceAttempt < minWait) return false;
+    }
+    state.lastHttpAttemptHr = monoNow;
+    const httpMs = await fetchHttpUtcAsync();
+    if (httpMs !== null) {
+      state.httpRef = { utcMs: httpMs, hr: process.hrtime(), source: 'http' };
+      const shouldSave = !state.lastGoodHttpUtcMs ||
+        httpMs - state.lastGoodHttpUtcMs > 60000 ||
+        !state.lastSavedHttpHr ||
+        computeAnchoredUtcMs({ utcMs: 0, hr: state.lastSavedHttpHr }, state.httpRef.hr) >= LAST_GOOD_SAVE_INTERVAL_MS;
+      if (shouldSave) {
+        state.lastGoodHttpUtcMs = httpMs;
+        state.lastSavedHttpHr = state.httpRef.hr;
+        saveLastGoodHttpUtc(httpMs);
+      }
+      const changed = setAnchor(state, httpMs, 'http');
+      if (changed) {
+        log('HTTP Date anchor acquired: ' + formatUtcDate(httpMs));
+      }
+      guardLinuxClockOnce(state);
+      return true;
+    }
+    return false;
+  }
+
+  function buildBaseStatus(extra) {
+    const anchorMs = state.anchor ? computeAnchoredUtcMs(state.anchor) : null;
+    const httpMs = state.httpRef ? computeAnchoredUtcMs(state.httpRef) : state.lastGoodHttpUtcMs;
+    return Object.assign({
+      version: VERSION,
+      updatedUtc: new Date().toISOString(),
+      source: state.anchor ? state.anchor.source : 'none',
+      anchorUtc: anchorMs ? formatUtcDate(anchorMs) : null,
+      httpUtc: httpMs ? formatUtcDate(httpMs) : null,
+      gpsSkewedDate: state.gpsSkewedDate || null,
+      linuxFixCount: state.linuxFixCount
+    }, extra || {});
+  }
 
   async function initSomeip() {
     if (kombi && pos) return true;
@@ -441,7 +558,7 @@ async function start() {
             if (nextMin !== tzOffsetMin) {
               log('tzOffset updated: ' + tzOffsetMin + ' -> ' + nextMin);
               tzOffsetMin = nextMin;
-              lastSyncAtMs = 0;
+              state.lastSyncHr = null;
               setTimeout(checkAndSync, 500);
             }
           }
@@ -480,14 +597,14 @@ async function start() {
 
   // KombiIF.statusShowTimeDate broadcasts displaySecond in 5-second steps (:00, :05, :10, ...).
   // When rawDrift is outside [0..5]s, sample up to 5.6s for the next 5s transition to measure exact drift (±1s).
-  async function measureExactDrift(initialCur) {
+  async function measureExactDrift(initialCur, targetUtcProvider) {
     const baseSec = initialCur.displaySecond;
     for (let i = 0; i < 15; i++) {
       await sleep(400);
       const nextCur = await kombi.getValue('statusShowTimeDate', 2000);
       if (nextCur && nextCur.displayHour !== 255 && nextCur.displaySecond !== baseSec) {
-        const freshPos = await pos.getValue('rawPositionData', 2000);
-        const targetLocalMs = posToMs(freshPos) + tzOffsetMin * 60000;
+        const utcNowMs = await targetUtcProvider();
+        const targetLocalMs = utcNowMs + tzOffsetMin * 60000;
         const edgeLocalMs = showToMs(nextCur);
         return {
           exact: true,
@@ -496,8 +613,8 @@ async function start() {
         };
       }
     }
-    const freshPos = await pos.getValue('rawPositionData', 2000);
-    const targetLocalMs = posToMs(freshPos) + tzOffsetMin * 60000;
+    const utcFallbackMs = await targetUtcProvider();
+    const targetLocalMs = utcFallbackMs + tzOffsetMin * 60000;
     return {
       exact: false,
       cur: initialCur,
@@ -505,43 +622,11 @@ async function start() {
     };
   }
 
-  function maybeFallbackHttpAnchor() {
-    const monoNow = process.hrtime();
-    const gpsFresh = state.anchor && state.anchor.source === 'gps' &&
-      computeAnchoredUtcMs({ utcMs: 0, hr: state.anchor.hr }, monoNow) < GPS_ANCHOR_GRACE_MS;
-    if (gpsFresh) return false;
-
-    const minWait = state.anchor ? HTTP_REFRESH_MS : HTTP_RETRY_NO_ANCHOR_MS;
-    if (state.lastHttpAttemptHr) {
-      const sinceAttempt = computeAnchoredUtcMs({ utcMs: 0, hr: state.lastHttpAttemptHr }, monoNow);
-      if (sinceAttempt !== null && sinceAttempt < minWait) return false;
-    }
-    state.lastHttpAttemptHr = monoNow;
-    const httpMs = fetchHttpUtc();
-    if (httpMs !== null) {
-      setAnchor(state, httpMs, 'http');
-      log('HTTP Date anchor acquired: ' + formatUtcDate(httpMs));
-      guardLinuxClockOnce(state);
-      return true;
-    }
-    return false;
-  }
-
-  function buildBaseStatus(extra) {
-    const anchorMs = state.anchor ? computeAnchoredUtcMs(state.anchor) : null;
-    return Object.assign({
-      version: VERSION,
-      updatedUtc: new Date().toISOString(),
-      source: state.anchor ? state.anchor.source : 'none',
-      anchorUtc: anchorMs ? formatUtcDate(anchorMs) : null,
-      linuxFixCount: state.linuxFixCount
-    }, extra || {});
-  }
-
   async function checkAndSync() {
     if (busy) return;
     busy = true;
     try {
+      await maybeRefreshHttpRef();
       await initSomeip();
 
       if (kombi) {
@@ -556,7 +641,6 @@ async function start() {
 
       const sample = await readValidatedGpsSample();
       if (!sample) {
-        maybeFallbackHttpAnchor();
         writeStatus(buildBaseStatus({
           state: state.anchor ? ('fallback_' + state.anchor.source) : 'waiting_valid_gnss'
         }));
@@ -564,52 +648,84 @@ async function start() {
       }
 
       const hasSatFix = (sample.fixType === 'FIX_2D' || sample.fixType === 'FIX_3D');
+      const httpExpectedMs = state.httpRef ? computeAnchoredUtcMs(state.httpRef) : null;
+      let gpsValid = { ok: false, reason: 'no_sat_fix' };
       if (hasSatFix) {
-        setAnchor(state, sample.utcMs, 'gps');
-        const linuxDiffMs = sample.utcMs - Date.now();
-        if (Math.abs(linuxDiffMs) >= 2000) {
-          if (applyLinuxClock(sample.utcMs)) {
-            state.linuxFixCount += 1;
-            log('linux clock synced to GPS UTC: ' + formatUtcDate(sample.utcMs) + ' (diff=' + linuxDiffMs + 'ms)');
-            if (Math.abs(linuxDiffMs) >= 60000) {
-              maybeKickTailscale(state).catch(function () {});
+        gpsValid = validateGpsAgainstHttp(sample.utcMs, httpExpectedMs, state.lastGoodHttpUtcMs);
+        if (gpsValid.ok) {
+          state.gpsSkewedDate = null;
+          setAnchor(state, sample.utcMs, 'gps');
+          const linuxDiffMs = sample.utcMs - Date.now();
+          if (Math.abs(linuxDiffMs) >= 2000) {
+            if (applyLinuxClock(sample.utcMs)) {
+              state.linuxFixCount += 1;
+              log('linux clock synced to GPS UTC: ' + formatUtcDate(sample.utcMs) + ' (diff=' + linuxDiffMs + 'ms)');
+              if (Math.abs(linuxDiffMs) >= 60000) {
+                maybeKickTailscale(state).catch(function () {});
+              }
             }
           }
+        } else {
+          const badDate = formatUtcDate(sample.utcMs).slice(0, 10);
+          if (state.gpsSkewedDate !== badDate) {
+            state.gpsSkewedDate = badDate;
+            log('rejected skewed GPS date ' + badDate + ' (' + gpsValid.reason + '); keeping ' +
+              (state.anchor ? state.anchor.source : 'http') + ' UTC');
+          }
         }
-      } else {
-        maybeFallbackHttpAnchor();
       }
 
-      const linuxDiffFromSampleMs = Date.now() - sample.utcMs;
-      const rtcTrusted = hasSatFix || Math.abs(linuxDiffFromSampleMs) <= 4000;
+      const useGpsTarget = hasSatFix && gpsValid.ok;
+      const targetUtcMs = useGpsTarget
+        ? sample.utcMs
+        : (state.anchor ? computeAnchoredUtcMs(state.anchor) : null);
+
       const cur = kombi ? await kombi.getValue('statusShowTimeDate', 2500) : null;
-      if (rtcTrusted && cur && cur.displayHour !== 255 && cur.displayDateYear !== 65535) {
-        const freshPos = await pos.getValue('rawPositionData', 2000);
-        const rawTargetMs = posToMs(freshPos) + tzOffsetMin * 60000;
+      if (targetUtcMs !== null && cur && cur.displayHour !== 255 && cur.displayDateYear !== 65535) {
+        const targetUtcProvider = async function () {
+          if (useGpsTarget) {
+            const freshPos = await pos.getValue('rawPositionData', 2000);
+            if (freshPos && freshPos.utcDateTime && freshPos.utcDateTime.date && freshPos.utcDateTime.time) {
+              return posToMs(freshPos);
+            }
+          }
+          return computeAnchoredUtcMs(state.anchor);
+        };
+
+        const rawTargetMs = (await targetUtcProvider()) + tzOffsetMin * 60000;
         const rawDriftSec = Math.round((rawTargetMs - showToMs(cur)) / 1000);
 
         let driftSec = 0;
         let shownCur = cur;
         if (rawDriftSec < 0 || rawDriftSec > 5) {
-          const m = await measureExactDrift(cur);
+          const m = await measureExactDrift(cur, targetUtcProvider);
           driftSec = m.driftSec;
           shownCur = m.cur;
         }
 
-        const threshold = hasSatFix ? 2 : 3;
-        if (Math.abs(driftSec) >= threshold && (Date.now() - lastSyncAtMs >= 30000)) {
-          const p0 = await pos.getValue('rawPositionData', 2000);
-          let pSync = p0;
-          const s0 = p0.utcDateTime.time.seconds;
-          for (let i = 0; i < 6; i++) {
-            await sleep(200);
-            const p1 = await pos.getValue('rawPositionData', 2000);
-            if (p1 && p1.utcDateTime && p1.utcDateTime.time.seconds !== s0) {
-              pSync = p1;
-              break;
+        const threshold = useGpsTarget ? 2 : 3;
+        const kombiCooldownElapsed = state.lastSyncHr
+          ? computeAnchoredUtcMs({ utcMs: 0, hr: state.lastSyncHr }, process.hrtime())
+          : KOMBI_SYNC_COOLDOWN_MS;
+        if (Math.abs(driftSec) >= threshold && (kombiCooldownElapsed === null || kombiCooldownElapsed >= KOMBI_SYNC_COOLDOWN_MS)) {
+          let syncUtcMs = null;
+          if (useGpsTarget) {
+            const p0 = await pos.getValue('rawPositionData', 2000);
+            let pSync = p0;
+            const s0 = p0.utcDateTime.time.seconds;
+            for (let i = 0; i < 6; i++) {
+              await sleep(200);
+              const p1 = await pos.getValue('rawPositionData', 2000);
+              if (p1 && p1.utcDateTime && p1.utcDateTime.time.seconds !== s0) {
+                pSync = p1;
+                break;
+              }
             }
+            syncUtcMs = posToMs(pSync);
+          } else {
+            syncUtcMs = computeAnchoredUtcMs(state.anchor);
           }
-          const loc = new Date(posToMs(pSync) + tzOffsetMin * 60000);
+          const loc = new Date(syncUtcMs + tzOffsetMin * 60000);
           const payload = {
             operationHour: loc.getUTCHours(),
             operationMinute: loc.getUTCMinutes(),
@@ -621,10 +737,11 @@ async function start() {
           };
           await kombi.setValue('timeDate', payload, 2500);
           const prevDrift = driftSec;
-          lastSyncAtMs = Date.now();
+          state.lastSyncHr = process.hrtime();
+          lastSyncAtMs = syncUtcMs;
           syncCount += 1;
           driftSec = 0;
-          log('car clock synced (' + sample.fixType + ', drift ' + mDriftStr(prevDrift) + ') -> ' +
+          log('car clock synced (' + (useGpsTarget ? sample.fixType : state.anchor.source) + ', drift ' + mDriftStr(prevDrift) + ') -> ' +
             pad2(payload.operationHour) + ':' + pad2(payload.operationMinute) + ':' + pad2(payload.operationSecond));
           await sleep(1500);
           const after = await kombi.getValue('statusShowTimeDate', 2000);
@@ -650,7 +767,7 @@ async function start() {
       }
     } catch (e) {
       log('sync check error: ' + ((e && e.message) || e));
-      maybeFallbackHttpAnchor();
+      await maybeRefreshHttpRef();
       writeStatus(buildBaseStatus({ state: 'error', error: String((e && e.message) || e) }));
     } finally {
       busy = false;
@@ -658,6 +775,11 @@ async function start() {
   }
 
   log('gps-timesync ' + VERSION + ' started');
+  await maybeRefreshHttpRef();
+  writeStatus(buildBaseStatus({
+    state: state.anchor ? ('boot_' + state.anchor.source) : 'booting'
+  }));
+
   setInterval(function () {
     guardLinuxClockOnce(state);
   }, WATCHDOG_INTERVAL_MS);
@@ -678,7 +800,8 @@ if (require.main === module) {
 module.exports = {
   formatUtcDate: formatUtcDate,
   discoverUplinkUids: discoverUplinkUids,
-  fetchHttpDateWithUid: fetchHttpDateWithUid,
+  fetchHttpDateWithUidAsync: fetchHttpDateWithUidAsync,
   computeAnchoredUtcMs: computeAnchoredUtcMs,
+  validateGpsAgainstHttp: validateGpsAgainstHttp,
   guardLinuxClockOnce: guardLinuxClockOnce
 };

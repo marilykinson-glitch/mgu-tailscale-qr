@@ -5,7 +5,7 @@
     "type": "OnlineApp",
     "name": "tailscale_qr",
     "vendor": "owner",
-    "version": "1.1.1",
+    "version": "1.1.2",
     "defaultLanguage": "en_GB",
     "uiDescriptions": [
       {

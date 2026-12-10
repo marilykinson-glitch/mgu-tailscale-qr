@@ -26,6 +26,7 @@ const UPLINK_STATUS = '/run/mgu-uplink/status.json';
 const UPLINK_LEASE = '/run/mgu-uplink/lease.json';
 const TS_RESOLV = '/run/iteriodev-tailscale/resolv.conf';
 const CACHED_QR_FILE = '/run/iteriodev-tailscale/qr-url.txt';
+const GPS_SYNC_STATUS = '/run/gps-timesync/status.json';
 const DEFAULT_CLOCK_ENDPOINTS = [
     { host: '1.1.1.1', port: 80, path: '/' },
     { host: '1.0.0.1', port: 80, path: '/' }
@@ -317,6 +318,7 @@ function readEnvironment(opts) {
     });
     const cachedQrRaw = readTextSafe(o.cachedQrFile || CACHED_QR_FILE).trim();
     const cachedQr = isValidAuthUrl(cachedQrRaw) ? cachedQrRaw : '';
+    const gpsSync = readJsonSafe(o.gpsStatusFile || GPS_SYNC_STATUS);
 
     return {
         socketPath: socketPath,
@@ -327,7 +329,8 @@ function readEnvironment(opts) {
         uplinkState: (uplink && uplink.state) || (lease ? 'lease-only' : 'missing'),
         uplinkDevice: (uplink && uplink.device && uplink.device.name) || (lease && lease.interface) || '',
         dnsServers: resolvServers,
-        cachedQr: cachedQr
+        cachedQr: cachedQr,
+        gpsSync: gpsSync
     };
 }
 

@@ -1,7 +1,7 @@
 {
   "id": "gps-timesync",
   "kind": "tool",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "title": "Đồng bộ giờ GPS tự động (GPS TimeSync)",
   "description": "Dịch vụ nền chạy liên tục trên MGU: đồng bộ đồng hồ hệ thống Linux (chống timemand/timemanager giật lùi ngày) và đồng hồ táp-lô (KOMBI) theo GPS xe, kèm dự phòng HTTP Date khi đậu trong nhà/hầm.",
   "optional": true,
