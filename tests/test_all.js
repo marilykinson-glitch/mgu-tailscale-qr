@@ -599,8 +599,8 @@ function testMguStorePackaging() {
 
     const resGps = childProcess.spawnSync(process.execPath, [huBin, 'artifact', GPS_TOOL_DIR, '--out', tmpOut], { encoding: 'utf8' });
     assert.strictEqual(resGps.status, 0, `deploy/hu artifact failed for gps-timesync: ${resGps.stderr || resGps.stdout}`);
-    const gpsTgz = path.join(tmpOut, 'gps-timesync@1.2.0.tgz');
-    assert(fs.existsSync(gpsTgz), 'gps-timesync@1.2.0.tgz built cleanly');
+    const gpsTgz = path.join(tmpOut, 'gps-timesync@1.2.1.tgz');
+    assert(fs.existsSync(gpsTgz), 'gps-timesync@1.2.1.tgz built cleanly');
 
     // Verify oap_link.js validates mgu-app.json and links cleanly against a synthetic browserify donor
     const linkMod = require(oapLink);

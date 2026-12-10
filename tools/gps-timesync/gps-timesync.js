@@ -5,7 +5,7 @@ const http = require('http');
 const path = require('path');
 const cp = require('child_process');
 
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const CATALOG = '/etc/oap/someip/someip-interfaces.json';
 const APPMGMT = '/usr/lib/oap-mainapp/src/AppManagement/AppManagement.js';
 const SOMEIP_MOD = '/usr/lib/someip.node';
@@ -114,22 +114,40 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function applyLinuxClock(utcMs) {
+function applyLinuxClock(utcMs, syncRtc) {
   const utcIso = formatUtcDate(utcMs);
   const epochStr = '@' + Math.floor(utcMs / 1000);
   const bins = ['/bin/date', '/usr/bin/date', 'date'];
+  let updated = false;
   for (let i = 0; i < bins.length; i++) {
     const bin = bins[i];
     try {
       const r1 = cp.spawnSync(bin, ['-u', '-s', utcIso], { encoding: 'utf8', timeout: 3000 });
-      if (r1 && r1.status === 0) return true;
+      if (r1 && r1.status === 0) {
+        updated = true;
+        break;
+      }
       const r2 = cp.spawnSync(bin, ['-u', '-s', epochStr], { encoding: 'utf8', timeout: 3000 });
-      if (r2 && r2.status === 0) return true;
+      if (r2 && r2.status === 0) {
+        updated = true;
+        break;
+      }
     } catch (e) {
       /* try next binary */
     }
   }
-  return false;
+  if (updated && syncRtc === true) {
+    const hwBins = ['/sbin/hwclock', '/usr/sbin/hwclock'];
+    for (let j = 0; j < hwBins.length; j++) {
+      try {
+        const hw = cp.spawnSync(hwBins[j], ['-w', '-u'], { encoding: 'utf8', timeout: 2000 });
+        if (hw && hw.status === 0) break;
+      } catch (e) {
+        /* best effort */
+      }
+    }
+  }
+  return updated;
 }
 
 function discoverUplinkUids(uidsDir) {
@@ -391,13 +409,14 @@ function guardLinuxClockOnce(state, opts) {
   if (Math.abs(diffMs) < 2000) return false;
 
   const applyFn = (typeof o.applyClock === 'function') ? o.applyClock : applyLinuxClock;
-  const ok = !!applyFn(expectedUtcMs);
+  const syncRtc = Math.abs(diffMs) >= 60000;
+  const ok = !!applyFn(expectedUtcMs, syncRtc);
   if (!ok) return false;
 
   state.linuxFixCount = (state.linuxFixCount || 0) + 1;
   log('watchdog corrected Linux clock (' + state.anchor.source + ', diff=' + diffMs + 'ms) -> ' + formatUtcDate(expectedUtcMs));
 
-  if (Math.abs(diffMs) >= 60000) {
+  if (syncRtc) {
     if (typeof o.onBigJump === 'function') {
       o.onBigJump(diffMs, expectedUtcMs);
     } else {
@@ -527,52 +546,79 @@ async function start() {
     }, extra || {});
   }
 
+  let someipCfgReady = false;
+
   async function initSomeip() {
     if (kombi && pos) return true;
     const monoNow = process.hrtime();
     if (state.lastSomeipAttemptHr) {
       const elapsed = computeAnchoredUtcMs({ utcMs: 0, hr: state.lastSomeipAttemptHr }, monoNow);
-      if (elapsed !== null && elapsed < SOMEIP_RETRY_MS) return false;
+      if (elapsed !== null && elapsed < SOMEIP_RETRY_MS) return !!(kombi || pos);
     }
     state.lastSomeipAttemptHr = monoNow;
+
+    const cfgDir = path.join(RUN_DIR, 'someip');
+    let someip = null;
     try {
-      const cfgDir = path.join(RUN_DIR, 'someip');
-      generateConfigs(cfgDir);
-      const someip = require(SOMEIP_MOD);
-      const openFirst = async function (iface) {
-        const cfg = JSON.parse(fs.readFileSync(path.join(cfgDir, iface.replace(/\./g, '_') + '.json'), 'utf8'));
-        const inst = Object.keys(cfg.instances || { '1': 1 })[0];
-        const p = await someip.buildProxy(cfg, String(inst));
-        await p.init();
-        return p;
-      };
-      kombi = await openFirst('de.bmw.infotainment.KombiIF');
-      pos = await openFirst('de.bmw.infotainment.navigation.positioning.Positioning');
-      kombi.subscribe({
-        name: 'statusTimeDate',
-        onReceive: (v) => {
-          if (!v) return;
-          const raw = Number(v.statusTimeZonesOffset);
-          if (Number.isFinite(raw) && raw >= 0 && raw <= 104) {
-            const nextMin = (raw - 32) * 15;
-            if (nextMin !== tzOffsetMin) {
-              log('tzOffset updated: ' + tzOffsetMin + ' -> ' + nextMin);
-              tzOffsetMin = nextMin;
-              state.lastSyncHr = null;
-              setTimeout(checkAndSync, 500);
-            }
-          }
-        }
-      });
-      log('SOME/IP proxies initialized (KombiIF + Positioning)');
-      await sleep(1500);
-      return true;
+      if (!someipCfgReady) {
+        generateConfigs(cfgDir);
+        someipCfgReady = true;
+      }
+      someip = require(SOMEIP_MOD);
     } catch (e) {
-      kombi = null;
-      pos = null;
-      log('SOME/IP init deferred (HTTP Date fallback active): ' + ((e && e.message) || e));
+      log('SOME/IP runtime unavailable (HTTP Date only): ' + ((e && e.message) || e));
       return false;
     }
+
+    const openFirst = async function (iface) {
+      const cfg = JSON.parse(fs.readFileSync(path.join(cfgDir, iface.replace(/\./g, '_') + '.json'), 'utf8'));
+      const inst = Object.keys(cfg.instances || { '1': 1 })[0];
+      const p = await someip.buildProxy(cfg, String(inst));
+      await p.init();
+      return p;
+    };
+
+    let newlyOpened = false;
+    if (!kombi) {
+      try {
+        kombi = await openFirst('de.bmw.infotainment.KombiIF');
+        kombi.subscribe({
+          name: 'statusTimeDate',
+          onReceive: (v) => {
+            if (!v) return;
+            const raw = Number(v.statusTimeZonesOffset);
+            if (Number.isFinite(raw) && raw >= 0 && raw <= 104) {
+              const nextMin = (raw - 32) * 15;
+              if (nextMin !== tzOffsetMin) {
+                log('tzOffset updated: ' + tzOffsetMin + ' -> ' + nextMin);
+                tzOffsetMin = nextMin;
+                state.lastSyncHr = null;
+                setTimeout(checkAndSync, 500);
+              }
+            }
+          }
+        });
+        newlyOpened = true;
+        log('SOME/IP KombiIF initialized');
+      } catch (e) {
+        kombi = null;
+        log('KombiIF init deferred: ' + ((e && e.message) || e));
+      }
+    }
+
+    if (!pos) {
+      try {
+        pos = await openFirst('de.bmw.infotainment.navigation.positioning.Positioning');
+        newlyOpened = true;
+        log('SOME/IP Positioning initialized');
+      } catch (e) {
+        pos = null;
+        log('Positioning unavailable (no GPS/ATM; HTTP Date active): ' + ((e && e.message) || e));
+      }
+    }
+
+    if (newlyOpened) await sleep(1500);
+    return !!(kombi || pos);
   }
 
   async function readValidatedGpsSample() {
@@ -639,17 +685,17 @@ async function start() {
         }
       }
 
-      const sample = await readValidatedGpsSample();
-      if (!sample) {
-        writeStatus(buildBaseStatus({
-          state: state.anchor ? ('fallback_' + state.anchor.source) : 'waiting_valid_gnss'
-        }));
-        return;
+      let sample = null;
+      try {
+        sample = await readValidatedGpsSample();
+      } catch (e) {
+        sample = null;
       }
 
-      const hasSatFix = (sample.fixType === 'FIX_2D' || sample.fixType === 'FIX_3D');
+      const fixType = sample ? sample.fixType : 'NO_GPS';
+      const hasSatFix = !!(sample && (sample.fixType === 'FIX_2D' || sample.fixType === 'FIX_3D'));
       const httpExpectedMs = state.httpRef ? computeAnchoredUtcMs(state.httpRef) : null;
-      let gpsValid = { ok: false, reason: 'no_sat_fix' };
+      let gpsValid = { ok: false, reason: sample ? 'no_sat_fix' : 'no_gps' };
       if (hasSatFix) {
         gpsValid = validateGpsAgainstHttp(sample.utcMs, httpExpectedMs, state.lastGoodHttpUtcMs);
         if (gpsValid.ok) {
@@ -657,7 +703,7 @@ async function start() {
           setAnchor(state, sample.utcMs, 'gps');
           const linuxDiffMs = sample.utcMs - Date.now();
           if (Math.abs(linuxDiffMs) >= 2000) {
-            if (applyLinuxClock(sample.utcMs)) {
+            if (applyLinuxClock(sample.utcMs, Math.abs(linuxDiffMs) >= 60000)) {
               state.linuxFixCount += 1;
               log('linux clock synced to GPS UTC: ' + formatUtcDate(sample.utcMs) + ' (diff=' + linuxDiffMs + 'ms)');
               if (Math.abs(linuxDiffMs) >= 60000) {
@@ -741,7 +787,7 @@ async function start() {
           lastSyncAtMs = syncUtcMs;
           syncCount += 1;
           driftSec = 0;
-          log('car clock synced (' + (useGpsTarget ? sample.fixType : state.anchor.source) + ', drift ' + mDriftStr(prevDrift) + ') -> ' +
+          log('car clock synced (' + (useGpsTarget ? fixType : state.anchor.source) + ', drift ' + mDriftStr(prevDrift) + ') -> ' +
             pad2(payload.operationHour) + ':' + pad2(payload.operationMinute) + ':' + pad2(payload.operationSecond));
           await sleep(1500);
           const after = await kombi.getValue('statusShowTimeDate', 2000);
@@ -749,7 +795,7 @@ async function start() {
         }
 
         writeStatus(buildBaseStatus({
-          fixType: sample.fixType,
+          fixType: fixType,
           tzOffsetMin: tzOffsetMin,
           inSync: Math.abs(driftSec) < threshold,
           estimatedDriftSec: driftSec,
@@ -760,9 +806,9 @@ async function start() {
         }));
       } else {
         writeStatus(buildBaseStatus({
-          fixType: sample.fixType,
+          fixType: fixType,
           tzOffsetMin: tzOffsetMin,
-          state: state.anchor ? ('anchored_' + state.anchor.source) : 'waiting_sat_fix'
+          state: state.anchor ? ('anchored_' + state.anchor.source) : 'waiting_clock_source'
         }));
       }
     } catch (e) {
