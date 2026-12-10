@@ -738,7 +738,7 @@ class TailscaleQrApp extends OnlineApp {
                 : 'LỖI CHỨNG CHỈ SSL (có thể đồng hồ xe bị sai ngày)!';
             return [
                 headline,
-                'Cách sửa: Vào MGU Store cài/cập nhật "Tailscale QR Fix" (tự chỉnh giờ) hoặc chỉnh Ngày/Giờ trong Cài đặt xe.',
+                'Cách sửa: Vào MGU Store cài "Đồng bộ giờ GPS tự động (gps-timesync)" (chạy nền chống giật lùi giờ) hoặc cài/cập nhật "Tailscale QR Fix".',
                 recentNote || (netTag + ' | ' + dnsTag)
             ].join('\n');
         }

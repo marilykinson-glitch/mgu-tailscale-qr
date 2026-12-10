@@ -1,0 +1,21 @@
+[Unit]
+Description=GPS Time Sync for BMW MGU and Cluster (gps-timesync)
+RequiresMountsFor=/var/opt
+After=local-fs.target vsomeipd.service signalgateway.service timemanager.service gnss.service
+Wants=vsomeipd.service signalgateway.service
+StartLimitIntervalSec=0
+
+[Service]
+User=root
+RuntimeDirectory=gps-timesync
+RuntimeDirectoryMode=0755
+Nice=10
+ExecStart=/bin/sh -c 'exec "$(command -v node || echo /usr/bin/node)" /var/opt/gps-timesync/current/gps-timesync.js'
+StandardOutput=journal
+StandardError=journal
+Restart=always
+RestartSec=5
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

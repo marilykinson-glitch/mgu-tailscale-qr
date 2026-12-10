@@ -25,6 +25,7 @@ const childProcess = require('child_process');
 const ROOT = path.resolve(__dirname, '..');
 const APP_DIR = path.join(ROOT, 'apps', 'tailscale_qr');
 const TOOL_DIR = path.join(ROOT, 'tools', 'tailscale-qr-fix');
+const GPS_TOOL_DIR = path.join(ROOT, 'tools', 'gps-timesync');
 
 function checkNode8Compat() {
     const files = [
@@ -33,7 +34,8 @@ function checkNode8Compat() {
         path.join(APP_DIR, 'src', 'qr.js'),
         path.join(APP_DIR, 'src', 'qrcode.js'),
         path.join(TOOL_DIR, 'activate.js'),
-        path.join(TOOL_DIR, 'deactivate.js')
+        path.join(TOOL_DIR, 'deactivate.js'),
+        path.join(GPS_TOOL_DIR, 'gps-timesync.js')
     ];
     files.forEach((f) => {
         const src = fs.readFileSync(f, 'utf8');
@@ -513,14 +515,60 @@ async function testLocalApiAndApp() {
     });
     assert(syncResOk.checked && !syncResOk.adjusted && !skippedCalled, 'syncClock skips adjustment when clock is within 60s');
 
+    // gps-timesync.js unit tests: formatUtcDate, discoverUplinkUids, computeAnchoredUtcMs, guardLinuxClockOnce, fetchHttpDateWithUid
+    const gpsMod = require(path.join(GPS_TOOL_DIR, 'gps-timesync.js'));
+    assert.strictEqual(gpsMod.formatUtcDate(Date.UTC(2026, 11, 10, 3, 4, 5)), '2026-12-10 03:04:05', 'gps-timesync formatUtcDate formats UTC');
+    const gpsDiscovered = gpsMod.discoverUplinkUids(uidsDir);
+    assert.strictEqual(gpsDiscovered[0], 12705, 'gps-timesync discoverUplinkUids prioritizes mgu-updater UID');
+
+    const anchorUtcMs = Date.UTC(2026, 11, 10, 4, 0, 0);
+    const anchored = gpsMod.computeAnchoredUtcMs({ utcMs: anchorUtcMs, hr: [100, 0], source: 'gps' }, [105, 500000000]);
+    assert.strictEqual(anchored, anchorUtcMs + 5500, 'computeAnchoredUtcMs advances monotonically via hrtime');
+
+    const revertState = {
+        anchor: { utcMs: anchorUtcMs, hr: [100, 0], source: 'gps' },
+        linuxFixCount: 0
+    };
+    const revertedNowMs = Date.UTC(2026, 10, 3, 4, 0, 0); // 37 days behind (2026-11-03)
+    let gpsAppliedMs = null;
+    let bigJumpCalled = false;
+    const fixed = gpsMod.guardLinuxClockOnce(revertState, {
+        hrNow: [105, 0],
+        nowMs: revertedNowMs,
+        applyClock: (ms) => { gpsAppliedMs = ms; return true; },
+        onBigJump: () => { bigJumpCalled = true; }
+    });
+    assert.strictEqual(fixed, true, 'guardLinuxClockOnce detects 37-day timemand revert');
+    assert.strictEqual(gpsAppliedMs, anchorUtcMs + 5000, 'guardLinuxClockOnce restores exact monotonic UTC');
+    assert.strictEqual(revertState.linuxFixCount, 1, 'guardLinuxClockOnce increments linuxFixCount');
+    assert.strictEqual(bigJumpCalled, true, 'guardLinuxClockOnce triggers onBigJump when jump >= 60s');
+
+    let gpsSkipped = false;
+    const notFixed = gpsMod.guardLinuxClockOnce(revertState, {
+        hrNow: [107, 0],
+        nowMs: anchorUtcMs + 6000, // 1s diff (< 3s threshold)
+        applyClock: () => { gpsSkipped = true; return true; }
+    });
+    assert.strictEqual(notFixed, false, 'guardLinuxClockOnce skips when within 3s');
+    assert.strictEqual(gpsSkipped, false, 'guardLinuxClockOnce does not call applyClock within 3s');
+
+    const gpsHttpMs = gpsMod.fetchHttpDateWithUid(null, clockEps, 2000);
+    assert.strictEqual(gpsHttpMs, Date.parse(clockDateStr), 'gps-timesync fetchHttpDateWithUid parses HTTP Date');
+
     srvProc.kill();
     m1.server.close();
     m2.server.close();
     fs.rmSync(tmp, { recursive: true, force: true });
-    console.log('✓ Mock tailscaled + ID7 & ID8 TailscaleQrApp + clock-skew & activate.js tests passed');
+    console.log('✓ Mock tailscaled + ID7 & ID8 TailscaleQrApp + clock-skew + activate.js + gps-timesync.js tests passed');
 }
 
 function testMguStorePackaging() {
+    const repoManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'mgu-repo.json'), 'utf8'));
+    assert.strictEqual(repoManifest.components.length, 3, 'mgu-repo.json lists 3 components');
+    repoManifest.components.forEach((comp) => {
+        assert(fs.existsSync(path.join(ROOT, comp.path)), `component path exists: ${comp.path}`);
+    });
+
     const mguStoreDir = '/Users/drag0n/.gemini/antigravity/brain/146cc6c8-20c2-4445-9d49-d1f737f45a84/scratch/mgu-store';
     const huBin = path.join(mguStoreDir, 'deploy', 'hu');
     const oapLink = path.join(mguStoreDir, 'tools', 'oap_link.js');
@@ -531,11 +579,16 @@ function testMguStorePackaging() {
 
     const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'tsqr-pkg-'));
 
-    // Pack the optional root tool using mgu-store's official `deploy/hu artifact`
+    // Pack the optional root tools using mgu-store's official `deploy/hu artifact`
     const res = childProcess.spawnSync(process.execPath, [huBin, 'artifact', TOOL_DIR, '--out', tmpOut], { encoding: 'utf8' });
-    assert.strictEqual(res.status, 0, `deploy/hu artifact failed: ${res.stderr || res.stdout}`);
+    assert.strictEqual(res.status, 0, `deploy/hu artifact failed for tailscale-qr-fix: ${res.stderr || res.stdout}`);
     const toolTgz = path.join(tmpOut, 'tailscale-qr-fix@1.1.0.tgz');
     assert(fs.existsSync(toolTgz), 'tailscale-qr-fix@1.1.0.tgz built cleanly');
+
+    const resGps = childProcess.spawnSync(process.execPath, [huBin, 'artifact', GPS_TOOL_DIR, '--out', tmpOut], { encoding: 'utf8' });
+    assert.strictEqual(resGps.status, 0, `deploy/hu artifact failed for gps-timesync: ${resGps.stderr || resGps.stdout}`);
+    const gpsTgz = path.join(tmpOut, 'gps-timesync@1.1.0.tgz');
+    assert(fs.existsSync(gpsTgz), 'gps-timesync@1.1.0.tgz built cleanly');
 
     // Verify oap_link.js validates mgu-app.json and links cleanly against a synthetic browserify donor
     const linkMod = require(oapLink);
@@ -549,16 +602,16 @@ function testMguStorePackaging() {
         '},{},[3]);\n';
     fs.writeFileSync(donorPath, donorBundle);
 
-    const srcTgz = path.join(tmpOut, 'tailscale_qr-source@1.1.0.tgz');
+    const srcTgz = path.join(tmpOut, 'tailscale_qr-source@1.1.1.tgz');
     const packedFiles = linkMod.packSource(APP_DIR, srcTgz);
     assert(packedFiles.length >= 10 && fs.existsSync(srcTgz), 'packSource packed mgu-app.json source bundle');
 
-    const appOutTgz = path.join(tmpOut, 'tailscale_qr@1.1.0.tgz');
+    const appOutTgz = path.join(tmpOut, 'tailscale_qr@1.1.1.tgz');
     linkMod.build(APP_DIR, appOutTgz, { donors: [donorPath] });
-    assert(fs.existsSync(appOutTgz) && fs.statSync(appOutTgz).size > 2000, 'tailscale_qr@1.1.0.tgz linked & packed cleanly via oap_link.js');
+    assert(fs.existsSync(appOutTgz) && fs.statSync(appOutTgz).size > 2000, 'tailscale_qr@1.1.1.tgz linked & packed cleanly via oap_link.js');
 
     fs.rmSync(tmpOut, { recursive: true, force: true });
-    console.log('✓ Official MGU Store oap_link.js & deploy/hu artifact packaging verified');
+    console.log('✓ Official MGU Store oap_link.js & deploy/hu artifact packaging verified (tailscale_qr + tailscale-qr-fix + gps-timesync)');
 }
 
 (async function run() {

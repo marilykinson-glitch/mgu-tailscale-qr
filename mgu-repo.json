@@ -52,6 +52,32 @@
           "description": "Optional root helper that runs immediately on install (no reboot needed): syncs head-unit clock over HTTP Date to fix x509 SSL errors, repairs Tailscale DNS, restarts iteriodev-tailscale, opens the LocalAPI socket, and prefetches the login QR URL."
         }
       }
+    },
+    {
+      "id": "gps-timesync",
+      "kind": "tool",
+      "path": "tools/gps-timesync",
+      "title": "Đồng bộ giờ GPS tự động (GPS TimeSync)",
+      "description": "Dịch vụ nền chạy liên tục trên MGU: đồng bộ đồng hồ Linux (chống timemand giật lùi giờ sau 5 giây) và đồng hồ táp-lô theo GPS xe, kèm dự phòng HTTP Date khi đậu trong nhà/hầm.",
+      "optional": true,
+      "uninstallable": true,
+      "mguHmi": [
+        "ID7",
+        "ID8"
+      ],
+      "requires": {
+        "mgu-deploy": "0.7.5"
+      },
+      "texts": {
+        "vi": {
+          "title": "Đồng bộ giờ GPS tự động (GPS TimeSync)",
+          "description": "Dịch vụ nền chạy liên tục trên MGU (ID7 & ID8): lấy giờ chuẩn từ GPS xe (và HTTP Date dự phòng khi đậu trong nhà), giữ đồng hồ Linux không bị timemand kéo lùi sau 5 giây để Tailscale/RideTube hoạt động ổn định."
+        },
+        "en": {
+          "title": "GPS TimeSync (Anti-Revert Clock Daemon)",
+          "description": "Continuous background service on MGU (ID7 & ID8): syncs Linux UTC clock and cluster clock from vehicle GNSS/GPS (with HTTP Date indoor fallback) and prevents timemand from reverting the system clock."
+        }
+      }
     }
   ]
 }
